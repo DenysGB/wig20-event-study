@@ -1,15 +1,3 @@
-"""
-Event Study: Efekt indeksowy WIG20 (2021-2026)
-=================================================
-Zrodlo danych:
-  - Spolki: yfinance (Yahoo Finance), sufiks .WA dla GPW
-  - CCC SA:  scraper GPW (www.gpw.pl/archiwum-notowan) -- Yahoo nie ma tych danych
-  - Benchmark WIG: EPOL (iShares MSCI Poland ETF, USD) + PLN=X (USDPLN)
-    -> r_WIG_PLN = r_EPOL_USD + r_USDPLN  (konwersja USD->PLN przez stope kursowa)
-
-pip install pandas numpy scipy matplotlib yfinance requests
-"""
-
 import sys, warnings, time, re
 from pathlib import Path
 from datetime import datetime
@@ -31,9 +19,6 @@ if hasattr(sys.stderr, 'reconfigure'):
 
 warnings.filterwarnings('ignore')
 
-# ============================================================
-# KONFIGURACJA
-# ============================================================
 BASE_DIR  = Path(__file__).parent
 CACHE_DIR = BASE_DIR / "cache"
 CACHE_DIR.mkdir(exist_ok=True)
@@ -57,20 +42,18 @@ CAR_WINDOWS = {
     "[+1,+120]": (  1,120),
 }
 
-EVENT_WINDOW       = (-20, 120)   # rozszerzone do +120 dla "pocalunku smierci"
+EVENT_WINDOW       = (-20, 120)  # rozszerzone do +120 zeby zlapac dlugi efekt
 ESTIM_WINDOW       = (-250, -21)
 MIN_ESTIM_DAYS     = 100
 MIN_HISTORY_DAYS   = 230
 CORP_ACTION_THRESH = 0.25
 
-# Mapa tickerow zdarzen -> symbol Yahoo Finance (.WA)
-# CCC mapowany na None -- dane z GPW scrapera
 TICKER_MAP = {
     "MRB": "MRB.WA",
     "ALR": "ALR.WA",
     "PCO": "PCO.WA",
     "MBK": "MBK.WA",
-    "CCC": None,      # pobierane przez GPW scraper
+    "CCC": None,  # idzie przez gpw scraper, nie ma go na yahoo
     "TPE": "TPE.WA",
     "BDX": "BDX.WA",
     "ACP": "ACP.WA",
@@ -81,13 +64,8 @@ TICKER_MAP = {
 }
 
 
-# ============================================================
-# (a) POBIERANIE DANYCH -- YFINANCE
-# ============================================================
-
-def get_yf_prices(symbol: str, label: str = "") -> pd.Series:
-    """Pobiera ceny zamkniecia z Yahoo Finance. Uzywa cache CSV."""
-    safe = symbol.replace("^","IDX_").replace(".","_")
+def get_yf(symbol, label=""):
+    safe = symbol.replace("^", "IDX_").replace(".", "_")
     cache = CACHE_DIR / f"{safe}.csv"
 
     if cache.exists():
@@ -114,66 +92,38 @@ def get_yf_prices(symbol: str, label: str = "") -> pd.Series:
         return pd.Series(dtype=float)
 
 
-# ============================================================
-# (a2) BENCHMARK WIG: EPOL (iShares MSCI Poland) + PLN=X
-# ============================================================
-
-def build_wig_benchmark() -> pd.Series:
-    """
-    Prawidlowy proxy indeksu WIG w PLN:
-      r_WIG_PLN ~= r_EPOL_USD + r_USDPLN
-    gdzie PLN=X to kurs USDPLN z Yahoo Finance.
-
-    Dlaczego to jest lepsze niz WIG20 lub koszyk blue-chipow:
-    - EPOL sledzi MSCI Poland (~30 spolek), nie WIG20 (20 spolek)
-    - Konwersja do PLN przez dodanie stopy zmiany kursu eliminuje wplyw
-      USD/PLN na benchmark
-    - Zaden ze zdarzeniowych tickerow nie stanowi dominujacej wagi w EPOL
-    """
+def build_benchmark():
+    # r_WIG_PLN = r_EPOL_USD + r_USDPLN, bo stooq/^WIG niedostepne
     print("\n[BENCHMARK] Buduje proxy WIG: EPOL (iShares MSCI Poland) + PLN=X")
-    epol_prices = get_yf_prices("EPOL", "iShares MSCI Poland ETF")
-    pln_prices  = get_yf_prices("PLN=X", "USDPLN (PLN=X)")
+    epol = get_yf("EPOL", "iShares MSCI Poland ETF")
+    pln  = get_yf("PLN=X", "USDPLN (PLN=X)")
 
-    if epol_prices.empty or pln_prices.empty:
+    if epol.empty or pln.empty:
         print("[BLAD KRYTYCZNY] Brak danych EPOL lub PLN=X")
         return pd.Series(dtype=float)
 
-    common = epol_prices.index.intersection(pln_prices.index)
-    r_epol = epol_prices.loc[common].pct_change()
-    r_pln  = pln_prices.loc[common].pct_change()
+    common = epol.index.intersection(pln.index)
+    r_epol = epol.loc[common].pct_change()
+    r_pln  = pln.loc[common].pct_change()
+    r_wig  = (r_epol + r_pln).dropna()
 
-    # r_WIG_PLN = r_EPOL_USD + r_USDPLN  (zwieksza sie gdy PLN slabnie)
-    r_wig = (r_epol + r_pln).dropna()
-
-    # Pseudo-ceny dla pozniejszych obliczen (kumul. zwrot z bazy 100)
-    proxy_price = (1 + r_wig).cumprod() * 100
+    px = (1 + r_wig).cumprod() * 100
     print(f"  Benchmark: EPOL+PLN=X | {len(r_wig)} dni zwrotow | "
           f"{r_wig.index[0].date()} - {r_wig.index[-1].date()}")
     print(f"  [INFO] Benchmark = EPOL (iShares MSCI Poland ETF) przeliczony na PLN")
     print(f"         Stooq.pl niedostepny (bot-challenge), Yahoo Finance nie ma ^WIG.")
     print(f"         EPOL sledzi ~30 spolek MSCI Poland; kontaminacja < 5% na spolke.")
-    return proxy_price
+    return px
 
 
-# ============================================================
-# (a3) CCC SA -- scraper GPW archiwum-notowan przez curl_cffi
-# ============================================================
-# curl_cffi impersonuje Chrome120 (TLS fingerprint), co omija boty GPW.
-# Zwykly requests.get() dostaje 'Remote end closed connection' po kilku
-# zapytaniach z tego samego IP.
-
-def _make_gpw_session():
-    """Tworzy sesje curl_cffi z impersonacja Chrome120."""
+def gpw_session():
     from curl_cffi import requests as cr
     return cr.Session(impersonate="chrome120")
 
-_GPW_SESSION = None  # inicjowany przy pierwszym uzyciu
+_GPW_SESSION = None
 
-def _fetch_gpw_day_cffi(date_str: str, session, instrument: str = "CCC") -> tuple:
-    """
-    Pobiera cene zamkniecia z GPW archive dla jednego dnia.
-    Uzywa sesji curl_cffi. Zwraca (date_str, close | None).
-    """
+def fetch_gpw_day(date_str, session, instrument="CCC"):
+    # curl_cffi udaje Chrome120, zwykly requests dostaje connection reset po paru zapytaniach
     try:
         r = session.get(
             'https://www.gpw.pl/archiwum-notowan',
@@ -192,9 +142,9 @@ def _fetch_gpw_day_cffi(date_str: str, session, instrument: str = "CCC") -> tupl
         rows = re.findall(r'<tr[^>]*>(.*?)</tr>', tables[0], re.DOTALL)
         for row in rows:
             cells = re.findall(r'<td[^>]*>(.*?)</td>', row, re.DOTALL)
-            cells_clean = [re.sub(r'<[^>]+>', '', c).strip() for c in cells]
-            if len(cells_clean) >= 7 and cells_clean[0] == instrument:
-                close_str = cells_clean[6].replace(',', '.').replace('\xa0', '')
+            cells = [re.sub(r'<[^>]+>', '', c).strip() for c in cells]
+            if len(cells) >= 7 and cells[0] == instrument:
+                close_str = cells[6].replace(',', '.').replace('\xa0', '')
                 try:
                     return date_str, float(close_str)
                 except ValueError:
@@ -204,46 +154,33 @@ def _fetch_gpw_day_cffi(date_str: str, session, instrument: str = "CCC") -> tupl
         return date_str, None
 
 
-def _targeted_gpw_dates(events_df: pd.DataFrame) -> list:
-    """
-    Zwraca posortowana liste dat potrzebnych dla okien CCC.
-    Uzywa sesji GPW tylko dla zdarzen CCC: [-260, +125] od kotwicy.
-    Filtrowan do prawdziwych dni sesyjnych na podstawie cache ALR.WA.
-    """
-    # Znajdz daty zdarzen CCC
-    ccc_events = events_df[events_df["ticker"] == "CCC"]
-    all_dates: set = set()
-    for _, row in ccc_events.iterrows():
+def gpw_dates_needed(events):
+    ccc = events[events["ticker"] == "CCC"]
+    dates = set()
+    for _, row in ccc.iterrows():
         for col in ["data_ogloszenia", "data_wejscia"]:
             anchor = pd.Timestamp(row[col])
-            # Rozszerzony zakres: -260 do +125 dni kalendarzowych (z nadmiary)
             d_start = anchor - pd.tseries.offsets.BDay(270)
             d_end   = anchor + pd.tseries.offsets.BDay(130)
             bdays = pd.bdate_range(d_start, d_end)
-            all_dates.update(bdays.strftime('%Y-%m-%d').tolist())
+            dates.update(bdays.strftime('%Y-%m-%d').tolist())
 
-    # Filtruj do prawdziwych sesji GPW (z cache ALR.WA jako referencja)
     alr_cache = CACHE_DIR / "ALR_WA.csv"
     if alr_cache.exists():
-        alr_df = pd.read_csv(alr_cache, index_col=0, parse_dates=True)
-        if not alr_df.empty:
-            gpw_days = set(alr_df.index.strftime('%Y-%m-%d').tolist())
-            all_dates &= gpw_days
-            # Jesli filtr zbyt agresywny, cofnij sie do bdays
-            if len(all_dates) < 100:
-                all_dates = set(pd.bdate_range(
-                    min(all_dates, default='2021-01-01'),
-                    max(all_dates, default='2025-12-31')
+        alr = pd.read_csv(alr_cache, index_col=0, parse_dates=True)
+        if not alr.empty:
+            gpw_days = set(alr.index.strftime('%Y-%m-%d').tolist())
+            dates &= gpw_days
+            if len(dates) < 100:
+                dates = set(pd.bdate_range(
+                    min(dates, default='2021-01-01'),
+                    max(dates, default='2025-12-31')
                 ).strftime('%Y-%m-%d').tolist())
 
-    return sorted(all_dates)
+    return sorted(dates)
 
 
-def get_ccc_prices(events_df: pd.DataFrame) -> pd.Series:
-    """
-    Pobiera historyczne ceny zamkniecia CCC SA ze scrapera GPW (curl_cffi).
-    Uzywa cache. Pobiera tylko dni potrzebne dla okien zdarzen CCC.
-    """
+def get_ccc(events):
     global _GPW_SESSION
     cache = CACHE_DIR / "CCC_GPW.csv"
 
@@ -255,28 +192,28 @@ def get_ccc_prices(events_df: pd.DataFrame) -> pd.Series:
                   f"{existing.index[0].date()} - {existing.index[-1].date()}")
             return existing
 
-    dates_needed = _targeted_gpw_dates(events_df)
-    print(f"  [GPW scraper] CCC SA: {len(dates_needed)} sesji do pobrania "
+    dates = gpw_dates_needed(events)
+    print(f"  [GPW scraper] CCC SA: {len(dates)} sesji do pobrania "
           f"(celowane okna zdarzen, curl_cffi Chrome120)")
 
     if _GPW_SESSION is None:
-        _GPW_SESSION = _make_gpw_session()
+        _GPW_SESSION = gpw_session()
 
-    results: dict[str, float] = {}
+    results = {}
     t0 = time.time()
-    DELAY = 0.4   # opoznienie miedzy requestami (GPW rate limit)
+    delay = 0.4
 
-    for i, date_str in enumerate(dates_needed):
-        dt, price = _fetch_gpw_day_cffi(date_str, _GPW_SESSION)
+    for i, d in enumerate(dates):
+        _, price = fetch_gpw_day(d, _GPW_SESSION)
         if price is not None:
-            results[date_str] = price
-        time.sleep(DELAY)
+            results[d] = price
+        time.sleep(delay)
         if (i + 1) % 100 == 0:
             elapsed = time.time() - t0
-            remaining = len(dates_needed) - (i + 1)
+            remaining = len(dates) - (i + 1)
             eta = (elapsed / (i + 1)) * remaining
-            pct = 100 * (i + 1) / len(dates_needed)
-            print(f"    [{i+1}/{len(dates_needed)}] {pct:.0f}% "
+            pct = 100 * (i + 1) / len(dates)
+            print(f"    [{i+1}/{len(dates)}] {pct:.0f}% "
                   f"sesji={len(results)} elapsed={elapsed:.0f}s ETA={eta:.0f}s")
 
     elapsed = time.time() - t0
@@ -284,39 +221,33 @@ def get_ccc_prices(events_df: pd.DataFrame) -> pd.Series:
         print("  [BRAK DANYCH] GPW scraper nie zwrocil danych dla CCC")
         return pd.Series(dtype=float)
 
-    series = pd.Series(results, name="Close")
-    series.index = pd.to_datetime(series.index)
-    series = series.sort_index()
-    pd.DataFrame({"Close": series}).to_csv(cache)
-    print(f"  [GPW] CCC SA: {len(series)} sesji | "
-          f"{series.index[0].date()} - {series.index[-1].date()} | {elapsed:.0f}s")
-    return series
+    s = pd.Series(results, name="Close")
+    s.index = pd.to_datetime(s.index)
+    s = s.sort_index()
+    pd.DataFrame({"Close": s}).to_csv(cache)
+    print(f"  [GPW] CCC SA: {len(s)} sesji | "
+          f"{s.index[0].date()} - {s.index[-1].date()} | {elapsed:.0f}s")
+    return s
 
 
-# ============================================================
-# (b) OBLICZENIA EVENT STUDY
-# ============================================================
-
-def calc_returns(prices: pd.Series) -> pd.Series:
-    return prices.pct_change().dropna()
+def rets(px):
+    return px.pct_change().dropna()
 
 
-def market_model_ols(ret_stock: pd.Series, ret_market: pd.Series,
-                     anchor: pd.Timestamp):
-    """OLS na oknie estymacji [-250,-21]. Zwraca (alpha, beta, n) lub None."""
-    idx = ret_stock.index.intersection(ret_market.index)
-    rs  = ret_stock.loc[idx]
-    rm  = ret_market.loc[idx]
+def ols_fit(rs, rm, anchor):
+    idx = rs.index.intersection(rm.index)
+    rs = rs.loc[idx]
+    rm = rm.loc[idx]
 
     if anchor not in idx:
         pos = idx.searchsorted(anchor)
         if pos >= len(idx):
             return None
         anchor = idx[pos]
-    anch_pos = idx.get_loc(anchor)
+    pos = idx.get_loc(anchor)
 
-    s = max(anch_pos + ESTIM_WINDOW[0], 0)
-    e = min(anch_pos + ESTIM_WINDOW[1] + 1, len(idx))
+    s = max(pos + ESTIM_WINDOW[0], 0)
+    e = min(pos + ESTIM_WINDOW[1] + 1, len(idx))
     if (e - s) < MIN_ESTIM_DAYS:
         return None
 
@@ -327,40 +258,36 @@ def market_model_ols(ret_stock: pd.Series, ret_market: pd.Series,
     if len(x) < MIN_ESTIM_DAYS:
         return None
 
-    slope, intercept, *_ = stats.linregress(x, y)
-    return float(intercept), float(slope), int(sum(mask))
+    b, a, *_ = stats.linregress(x, y)
+    return float(a), float(b), int(sum(mask))
 
 
-def get_event_window(ret: pd.Series, anchor: pd.Timestamp, t0: int, t1: int):
-    """Wycina okno [t0,t1] dni sesyjnych od kotwicy."""
+def event_window(ret, anchor, t0, t1):
     idx = ret.index
     if anchor not in idx:
         pos = idx.searchsorted(anchor)
         if pos >= len(idx):
             return pd.Series(dtype=float), {}
         anchor = idx[pos]
-    anch_pos = idx.get_loc(anchor)
-    s = max(anch_pos + t0, 0)
-    e = min(anch_pos + t1 + 1, len(idx))
-    window = ret.iloc[s:e]
-    day_map = {(i - anch_pos): idx[i] for i in range(s, e)}
-    return window, day_map
+    pos = idx.get_loc(anchor)
+    s = max(pos + t0, 0)
+    e = min(pos + t1 + 1, len(idx))
+    win = ret.iloc[s:e]
+    day_map = {(i - pos): idx[i] for i in range(s, e)}
+    return win, day_map
 
 
-def check_corporate_actions(ret: pd.Series, ticker: str, anchor: pd.Timestamp):
-    """Guardrail 4: ostrzega o duzych skokach w oknie zdarzenia."""
-    window, _ = get_event_window(ret, anchor, EVENT_WINDOW[0], EVENT_WINDOW[1])
-    if window.empty:
+def check_jumps(ret, ticker, anchor):
+    win, _ = event_window(ret, anchor, EVENT_WINDOW[0], EVENT_WINDOW[1])
+    if win.empty:
         return
-    big = window[window.abs() > CORP_ACTION_THRESH]
+    big = win[win.abs() > CORP_ACTION_THRESH]
     for dt, val in big.items():
         print(f"  [OSTRZEZENIE] {ticker}: stopa {val:.1%} w {dt.date()} "
               f"(mozliwy split lub zdarzenie korporacyjne)")
 
 
-def analyze_event(row: pd.Series, ret_stock: pd.Series,
-                  ret_market: pd.Series, anchor_col: str):
-    """Oblicza AR/CAR dla jednego zdarzenia. Zwraca dict lub None."""
+def analyze(row, ret_stock, ret_market, anchor_col):
     ticker = row["ticker"]
     spolka = row["spolka"]
     typ    = row["typ"]
@@ -373,20 +300,20 @@ def analyze_event(row: pd.Series, ret_stock: pd.Series,
               f"{len(pre)} < {MIN_HISTORY_DAYS} dni")
         return None
 
-    ols = market_model_ols(ret_stock, ret_market, anchor)
-    if ols is None:
+    mdl = ols_fit(ret_stock, ret_market, anchor)
+    if mdl is None:
         print(f"  [POMINETO] {spolka} ({ticker}): za malo obs. w oknie estymacji")
         return None
-    alpha, beta, n_estim = ols
+    a, b, n = mdl
 
-    check_corporate_actions(ret_stock, ticker, anchor)
+    check_jumps(ret_stock, ticker, anchor)
 
     common = ret_stock.index.intersection(ret_market.index)
     rs = ret_stock.loc[common]
     rm = ret_market.loc[common]
 
-    ev_s, day_map = get_event_window(rs, anchor, EVENT_WINDOW[0], EVENT_WINDOW[1])
-    ev_m, _       = get_event_window(rm, anchor, EVENT_WINDOW[0], EVENT_WINDOW[1])
+    ev_s, day_map = event_window(rs, anchor, EVENT_WINDOW[0], EVENT_WINDOW[1])
+    ev_m, _       = event_window(rm, anchor, EVENT_WINDOW[0], EVENT_WINDOW[1])
 
     if ev_s.empty or ev_m.empty:
         print(f"  [POMINETO] {spolka} ({ticker}): brak danych w oknie zdarzenia")
@@ -396,7 +323,7 @@ def analyze_event(row: pd.Series, ret_stock: pd.Series,
     ev_s = ev_s.loc[common_ev]
     ev_m = ev_m.loc[common_ev]
 
-    ar = ev_s - (alpha + beta * ev_m)
+    ar = ev_s - (a + b * ev_m)
     rev_map = {v: k for k, v in day_map.items()}
     ar_by_day = pd.Series({rev_map[d]: ar.loc[d]
                            for d in ar.index if d in rev_map}).sort_index()
@@ -404,25 +331,21 @@ def analyze_event(row: pd.Series, ret_stock: pd.Series,
     result = {
         "ticker": ticker, "spolka": spolka, "typ": typ, "rok": rok,
         "anchor": anchor_col, "anchor_date": anchor,
-        "alpha": alpha, "beta": beta, "n_estim": n_estim,
+        "alpha": a, "beta": b, "n_estim": n,
         "ar_series": ar_by_day,
     }
     for win_name, (w0, w1) in CAR_WINDOWS.items():
         days = [d for d in ar_by_day.index if w0 <= d <= w1]
         result[f"CAR_{win_name}"] = ar_by_day.loc[days].sum() if days else np.nan
 
-    c01 = result.get("CAR_[-1,+1]", np.nan)
-    c01_s = f"{c01*100:+.2f}%" if not np.isnan(c01) else "n/a"
+    car01 = result.get("CAR_[-1,+1]", np.nan)
+    car01_s = f"{car01*100:+.2f}%" if not np.isnan(car01) else "n/a"
     print(f"  [OK] {spolka} ({ticker}) {typ} {rok} | "
-          f"a={alpha:.4f} b={beta:.3f} n={n_estim} | CAR[-1,+1]={c01_s}")
+          f"a={a:.4f} b={b:.3f} n={n} | CAR[-1,+1]={car01_s}")
     return result
 
 
-# ============================================================
-# Statystyki CAAR
-# ============================================================
-
-def caar_stats(results, typ: str, window: str) -> dict:
+def caar_stats(results, typ, window):
     key = f"CAR_{window}"
     cars = [r[key] for r in results
             if r["typ"] == typ and not np.isnan(r.get(key, np.nan))]
@@ -436,11 +359,7 @@ def caar_stats(results, typ: str, window: str) -> dict:
     return {"caar": caar, "t": float(t), "p": float(p), "n": n}
 
 
-# ============================================================
-# (c) WYKRESY
-# ============================================================
-
-def caar_timeseries(results, typ: str) -> pd.Series:
+def caar_series(results, typ):
     ar_list = [r["ar_series"] for r in results if r["typ"] == typ]
     if not ar_list:
         return pd.Series(dtype=float)
@@ -450,7 +369,7 @@ def caar_timeseries(results, typ: str) -> pd.Series:
     return mat.mean(axis=1).cumsum()
 
 
-def save_plot(caar: pd.Series, typ: str, filepath: Path, color: str):
+def plot_caar(caar, typ, filepath, color):
     fig, ax = plt.subplots(figsize=(11, 5))
     ax.plot(caar.index, caar.values * 100, color=color, linewidth=2)
     ax.axvline(0, color="red", linestyle="--", linewidth=1.5, label="Ogloszenie (t=0)")
@@ -467,7 +386,7 @@ def save_plot(caar: pd.Series, typ: str, filepath: Path, color: str):
     print(f"  [WYKRES] {filepath.name}")
 
 
-def save_compare(caar_in: pd.Series, caar_out: pd.Series, filepath: Path):
+def plot_cmp(caar_in, caar_out, filepath):
     fig, ax = plt.subplots(figsize=(11, 5))
     ax.plot(caar_in.index,  caar_in.values  * 100, color="steelblue",
             linewidth=2, label="IN (wlaczenia)")
@@ -486,11 +405,7 @@ def save_compare(caar_in: pd.Series, caar_out: pd.Series, filepath: Path):
     print(f"  [WYKRES] {filepath.name}")
 
 
-# ============================================================
-# (d) RAPORT
-# ============================================================
-
-def print_table(results, anchor_label: str):
+def print_table(results, anchor_label):
     print(f"\n{'='*68}")
     print(f"WYNIKI - kotwica: {anchor_label}")
     print(f"{'='*68}")
@@ -514,7 +429,7 @@ def print_table(results, anchor_label: str):
     print()
 
 
-def save_results_csv(results_ann, results_eff):
+def save_results(results_ann, results_eff):
     rows = []
     car_cols = [f"CAR_{w}" for w in CAR_WINDOWS]
     for r in results_ann + results_eff:
@@ -528,10 +443,6 @@ def save_results_csv(results_ann, results_eff):
     print(f"\n[ZAPISANO] {RESULTS_FILE.name} ({len(rows)} wierszy)")
 
 
-# ============================================================
-# MAIN
-# ============================================================
-
 def main():
     print("=" * 68)
     print("EVENT STUDY: Efekt indeksowy WIG20 (2021-2026)")
@@ -542,16 +453,14 @@ def main():
                          parse_dates=["data_ogloszenia", "data_wejscia"])
     print(f"\nZdarzenia: {len(events)} (z events.csv)")
 
-    # --- Benchmark WIG (EPOL + PLN=X) ---
-    wig_proxy_price = build_wig_benchmark()
-    if wig_proxy_price.empty:
+    wig_px = build_benchmark()
+    if wig_px.empty:
         sys.exit(1)
-    ret_wig = calc_returns(wig_proxy_price)
+    ret_wig = rets(wig_px)
     print(f"  Proxy WIG: {len(ret_wig)} dni zwrotow")
 
-    # --- Ceny spolek zdarzen ---
     print("\n[DANE] Pobieranie cen spolek zdarzen...")
-    stock_data: dict[str, pd.Series] = {}
+    stock_data = {}
 
     for _, row in events.iterrows():
         tk = row["ticker"]
@@ -559,9 +468,8 @@ def main():
             continue
 
         if tk == "CCC":
-            # CCC SA - dane z GPW scrapera (curl_cffi, celowane okna)
             print(f"  -> {row['spolka']} ({tk}) [GPW scraper curl_cffi]")
-            prices = get_ccc_prices(events)
+            px = get_ccc(events)
         else:
             ya_sym = TICKER_MAP.get(tk)
             if ya_sym is None:
@@ -569,14 +477,13 @@ def main():
                 stock_data[tk] = pd.Series(dtype=float)
                 continue
             print(f"  -> {row['spolka']} ({tk})")
-            prices = get_yf_prices(ya_sym, row["spolka"])
+            px = get_yf(ya_sym, row["spolka"])
             time.sleep(0.3)
 
-        stock_data[tk] = prices
+        stock_data[tk] = px
 
-    # --- Event study (dwie kotwice) ---
-    results_ann = []   # data_ogloszenia
-    results_eff = []   # data_wejscia
+    results_ann = []
+    results_eff = []
 
     for anchor_col, results_list in [
         ("data_ogloszenia", results_ann),
@@ -588,34 +495,30 @@ def main():
         print(f"{'─'*58}")
         for _, row in events.iterrows():
             tk = row["ticker"]
-            prices = stock_data.get(tk, pd.Series(dtype=float))
-            if prices.empty:
+            px = stock_data.get(tk, pd.Series(dtype=float))
+            if px.empty:
                 print(f"  [POMINETO] {row['spolka']} ({tk}): brak danych")
                 continue
-            ret_s = calc_returns(prices)
-            res = analyze_event(row, ret_s, ret_wig, anchor_col)
+            ret_s = rets(px)
+            res = analyze(row, ret_s, ret_wig, anchor_col)
             if res is not None:
                 results_list.append(res)
 
-    # --- Tabele wynikow ---
     print_table(results_ann, "DATA OGLOSZENIA")
     print_table(results_eff, "DATA WEJSCIA W ZYCIE")
 
-    # --- Wykresy ---
     print("\n[WYKRESY]")
-    caar_in  = caar_timeseries(results_ann, "IN")
-    caar_out = caar_timeseries(results_ann, "OUT")
+    caar_in  = caar_series(results_ann, "IN")
+    caar_out = caar_series(results_ann, "OUT")
     if not caar_in.empty:
-        save_plot(caar_in,  "IN",  PLOT_IN,  "steelblue")
+        plot_caar(caar_in,  "IN",  PLOT_IN,  "steelblue")
     if not caar_out.empty:
-        save_plot(caar_out, "OUT", PLOT_OUT, "tomato")
+        plot_caar(caar_out, "OUT", PLOT_OUT, "tomato")
     if not caar_in.empty and not caar_out.empty:
-        save_compare(caar_in, caar_out, PLOT_COMPARE)
+        plot_cmp(caar_in, caar_out, PLOT_COMPARE)
 
-    # --- CSV wynikow ---
-    save_results_csv(results_ann, results_eff)
+    save_results(results_ann, results_eff)
 
-    # --- Podsumowanie ---
     n_in  = sum(1 for r in results_ann if r["typ"] == "IN")
     n_out = sum(1 for r in results_ann if r["typ"] == "OUT")
     print(f"\n{'='*68}")

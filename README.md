@@ -1,16 +1,12 @@
 # Efekt indeksowy WIG20 — analiza zdarzeń (2021–2026)
 
-Projekt zaliczeniowy z finansów ilościowych. Sprawdzam, czy włączenie lub wykluczenie spółki z indeksu WIG20 wpływa na jej kurs i czy efekt jest asymetryczny — to znaczy, czy spółki włączane zachowują się inaczej niż wykluczane.
-
----
+Projekt zaliczeniowy z finansów ilościowych. Sprawdzam, czy włączenie lub wykluczenie spółki z indeksu WIG20 wpływa na jej kurs i czy efekt jest asymetryczny — czyli czy spółki włączane zachowują się inaczej niż wykluczane.
 
 ## Pytanie badawcze
 
-Czy wokół ogłoszenia zmiany składu WIG20 pojawia się nadzwyczajna stopa zwrotu (abnormal return)? I czy jest ona inna dla spółek wchodzących niż wychodzących?
+Czy wokół ogłoszenia zmiany składu WIG20 pojawia się nadzwyczajna stopa zwrotu (abnormal return)? Czy jest ona inna dla spółek wchodzących niż wychodzących?
 
-Dodatkowy kontekst: Greenwood i Sammon (2024) opisali zjawisko zanikającego efektu indeksowego — kiedyś samo dodanie spółki do indeksu napędzało jej kurs, dziś efekt jest słabszy, bo fundusze pasywne przewidują zmiany z wyprzedzeniem. Chciałem zobaczyć, jak to wygląda na polskim rynku.
-
----
+Greenwood i Sammon (2024) opisali zanikający efekt indeksowy — kiedyś dodanie spółki do indeksu napędzało jej kurs, dziś efekt jest słabszy, bo fundusze pasywne przewidują zmiany z wyprzedzeniem. Chciałem zobaczyć, jak to wygląda na polskim rynku.
 
 ## Dane
 
@@ -18,39 +14,35 @@ Dodatkowy kontekst: Greenwood i Sammon (2024) opisali zjawisko zanikającego efe
 
 **Ceny akcji:** Yahoo Finance (sufiks `.WA` dla GPW). Dane dla CCC SA nie były dostępne przez Yahoo Finance, więc pobrano je osobnym skryptem bezpośrednio z archiwum GPW (`www.gpw.pl/archiwum-notowan`).
 
-**Benchmark rynkowy:** chciałem użyć indeksu WIG, ale stooq.pl blokuje automatyczne pobieranie (challenge JavaScript). Zamiast tego użyłem ETF-u **EPOL** (iShares MSCI Poland, notowany w USD) i przeliczam go na PLN dodając stopę zmiany kursu USDPLN z Yahoo Finance:
+**Benchmark rynkowy:** chciałem użyć indeksu WIG, ale stooq.pl blokuje automatyczne pobieranie. Zamiast tego użyłem ETF-u **EPOL** (iShares MSCI Poland, notowany w USD) i przeliczam go na PLN, dodając stopę zmiany kursu USDPLN z Yahoo Finance:
 
 ```
 r_WIG_proxy = r_EPOL_USD + r_USDPLN
 ```
 
-To sprawia, że benchmark jest w tej samej walucie co polskie akcje. EPOL śledzi ~30 największych polskich spółek, więc koreluje blisko z WIG.
+Dzięki temu benchmark jest w tej samej walucie co polskie akcje. EPOL śledzi ~30 największych polskich spółek, więc koreluje blisko z WIG.
 
-**Pominięto uzasadnione:** Pepco — za mała historia notowań (IPO dopiero w maju 2021, zbyt blisko zdarzenia w marcu 2022); Żabka — IPO w październiku 2024, zdarzenie w marcu 2025.
-
----
+**Pominięto uzasadnione:** Pepco — za mała historia notowań (IPO w maju 2021, zbyt blisko zdarzenia w marcu 2022); Żabka — IPO w październiku 2024, zdarzenie w marcu 2025.
 
 ## Metoda
 
 Standardowa analiza zdarzeń (event study) z modelem rynkowym.
 
-**Krok 1 — model rynkowy:** dla każdej spółki szacuję OLS na oknie **[−250, −21] dni sesyjnych** przed ogłoszeniem (luka 20 dni, żeby ewentualny run-up przed zmianą nie zatruł estymacji):
+**Krok 1 — model rynkowy.** Dla każdej spółki szacuję OLS na oknie **[−250, −21] dni sesyjnych** przed ogłoszeniem, z luką 20 dni, żeby ewentualny run-up przed zmianą nie zatruł estymacji:
 
 ```
 R_spolka = α + β · R_benchmark + ε
 ```
 
-**Krok 2 — nadzwyczajne stopy zwrotu (AR):** w oknie zdarzenia obliczam różnicę między rzeczywistą a przewidywaną stopą:
+**Krok 2 — nadzwyczajne stopy zwrotu (AR).** W oknie zdarzenia liczę różnicę między rzeczywistą a przewidywaną stopą:
 
 ```
 AR_t = R_spolka_t − (α + β · R_benchmark_t)
 ```
 
-**Krok 3 — CAR / CAAR:** sumuję AR w różnych pod-oknach (CAR dla każdego zdarzenia), potem liczę średnią po wszystkich zdarzeniach danego typu (CAAR). Istotność sprawdzam t-testem przekrojowym.
+**Krok 3 — CAR / CAAR.** Sumuję AR w różnych pod-oknach (CAR dla każdego zdarzenia), potem liczę średnią po wszystkich zdarzeniach danego typu (CAAR). Istotność sprawdzam t-testem przekrojowym.
 
-**Kotwica:** data ogłoszenia (rynek reaguje wtedy, nie w dniu wejścia w życie). Wyniki z kotwicą na dacie wejścia w życie dołączam pomocniczo.
-
----
+**Kotwica:** data ogłoszenia, bo rynek reaguje wtedy, nie w dniu wejścia w życie. Wyniki z kotwicą na dacie wejścia w życie dołączam pomocniczo.
 
 ## Wyniki
 
@@ -70,33 +62,27 @@ AR_t = R_spolka_t − (α + β · R_benchmark_t)
 
 ### Wykresy
 
-Plik `plot_IN.png` — CAAR dla włączeń, `plot_OUT.png` — dla wykluczeń, `plot_compare.png` — porównanie na jednym wykresie.
-
----
+`plot_IN.png` — CAAR dla włączeń, `plot_OUT.png` — dla wykluczeń, `plot_compare.png` — porównanie na jednym wykresie.
 
 ## Wnioski
 
-Wyniki sugerują wyraźną asymetrię.
+Wyniki pokazują wyraźną asymetrię.
 
-**Spółki włączane do WIG20** tracą w stosunku do rynku. Po 60 dniach CAAR wynosi −28%, po 120 dniach −57% (p < 0,05). Widać też dryf ujemny już przed ogłoszeniem (−10% w oknie [−20, −1]), co może oznaczać, że spółki bywają dodawane po osiągnięciu szczytu. W krótkim oknie [−1, +1] efekt jest nieistotny statystycznie — czyli brak wyraźnej "premii ogłoszeniowej", jakiej można by się spodziewać po klasycznym efekcie indeksowym.
+**Spółki włączane do WIG20** tracą w stosunku do rynku. Po 60 dniach CAAR wynosi −28%, po 120 dniach −57% (p < 0,05). Widać też dryf ujemny już przed ogłoszeniem (−10% w oknie [−20, −1]) — spółki bywają dodawane po osiągnięciu szczytu. W krótkim oknie [−1, +1] efekt jest nieistotny statystycznie, czyli brak wyraźnej "premii ogłoszeniowej", jakiej można by się spodziewać po klasycznym efekcie indeksowym.
 
-**Spółki wykluczane z WIG20** zachowują się odwrotnie: po 60 dniach CAAR wynosi +12% (p = 0,031), co sugeruje, że rynek przewartościowuje negatywną informację o wypadnięciu z indeksu, a kurs następnie się odbudowuje.
+**Spółki wykluczane z WIG20** zachowują się odwrotnie: po 60 dniach CAAR wynosi +12% (p = 0,031). Rynek przewartościowuje negatywną informację o wypadnięciu z indeksu, a kurs się potem odbudowuje.
 
-Ten wzorzec jest spójny z tym, co opisali Greenwood i Sammon (2024): klasyczny efekt indeksowy (szybki wzrost kursu przy włączeniu) zanikł. W tej próbie włączenie do WIG20 nie premiuje — raczej zapowiada długoterminowe underperformance.
-
----
+Ten wzorzec pasuje do tego, co opisali Greenwood i Sammon (2024): klasyczny efekt indeksowy zanikł. W tej próbie włączenie do WIG20 nie premiuje — raczej zapowiada długoterminowe underperformance.
 
 ## Ograniczenia
 
-Próba jest naprawdę mała — 6 włączeń i 8 wykluczeń. To są główne ograniczenia:
+Próba jest mała — 6 włączeń i 8 wykluczeń. Główne ograniczenia:
 
-- **Mała liczba obserwacji.** t-test ma małą moc przy N < 10. Statystyczna nieistotność w krótkich oknach (±1 dzień) niekoniecznie oznacza brak efektu — może po prostu oznaczać brak danych.
+- **Mała liczba obserwacji.** t-test ma małą moc przy N < 10. Nieistotność statystyczna w krótkich oknach (±1 dzień) niekoniecznie oznacza brak efektu — może po prostu oznaczać brak danych.
 - **Benchmark nie jest indeksem WIG.** Użyłem EPOL przeliczonego na PLN jako przybliżenia. EPOL zawiera część spółek ze zdarzeń (np. ALR, MBK), co może nieznacznie zaburzać estymację modelu rynkowego.
-- **Silny efekt w długich oknach może być podatny na inne czynniki.** W horyzoncie 120 dni na kurs wpływa dużo więcej niż sama zmiana składu indeksu.
-- **Część zdarzeń pominięta.** Pepco i Żabka wypadły z próby ze względu na krótką historię notowań. To systematycznie wyklucza "nowe" spółki, które mogą zachowywać się inaczej niż stare.
+- **Silny efekt w długich oknach może wynikać z innych czynników.** W horyzoncie 120 dni na kurs wpływa dużo więcej niż sama zmiana składu indeksu.
+- **Część zdarzeń pominięta.** Pepco i Żabka wypadły z próby przez krótką historię notowań. To systematycznie wyklucza "nowe" spółki, które mogą zachowywać się inaczej niż stare.
 - **Daty ogłoszeń z 2021 i 2023 są przybliżone** (szacowane jako data wejścia minus 15 dni roboczych), co może wprowadzać błąd w kotwicę.
-
----
 
 ## Struktura plików
 
@@ -119,4 +105,4 @@ pip install pandas numpy scipy matplotlib yfinance requests curl_cffi
 python event_study.py
 ```
 
-Przy pierwszym uruchomieniu skrypt pobiera dane z internetu i zapisuje je w `cache/`. Kolejne uruchomienia używają cache (dużo szybsze). Wyjątek: przy pierwszym uruchomieniu pobieranie danych CCC SA z GPW trwa ok. 15 minut.
+Przy pierwszym uruchomieniu skrypt pobiera dane z internetu i zapisuje je w `cache/`. Kolejne uruchomienia używają cache i są dużo szybsze.
