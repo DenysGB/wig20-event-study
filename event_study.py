@@ -12,11 +12,6 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import yfinance as yf
 
-if hasattr(sys.stdout, 'reconfigure'):
-    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-if hasattr(sys.stderr, 'reconfigure'):
-    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
-
 warnings.filterwarnings('ignore')
 
 BASE_DIR  = Path(__file__).parent
@@ -42,7 +37,7 @@ CAR_WINDOWS = {
     "[+1,+120]": (  1,120),
 }
 
-EVENT_WINDOW       = (-20, 120)  # rozszerzone do +120 zeby zlapac dlugi efekt
+EVENT_WINDOW       = (-20, 120)  # +120 zeby zlapac dlugi efekt
 ESTIM_WINDOW       = (-250, -21)
 MIN_ESTIM_DAYS     = 100
 MIN_HISTORY_DAYS   = 230
@@ -53,7 +48,7 @@ TICKER_MAP = {
     "ALR": "ALR.WA",
     "PCO": "PCO.WA",
     "MBK": "MBK.WA",
-    "CCC": None,  # idzie przez gpw scraper, nie ma go na yahoo
+    "CCC": None,  # nie ma go na yahoo, idzie przez gpw scraper
     "TPE": "TPE.WA",
     "BDX": "BDX.WA",
     "ACP": "ACP.WA",
@@ -67,7 +62,6 @@ TICKER_MAP = {
 def get_yf(symbol, label=""):
     safe = symbol.replace("^", "IDX_").replace(".", "_")
     cache = CACHE_DIR / f"{safe}.csv"
-
     if cache.exists():
         df = pd.read_csv(cache, index_col=0, parse_dates=True)
         if not df.empty and "Close" in df.columns:
@@ -75,31 +69,28 @@ def get_yf(symbol, label=""):
 
     lbl = label or symbol
     try:
-        df = yf.download(symbol, start=DATA_START, end=DATA_END,
-                         progress=False, auto_adjust=True)
+        df = yf.download(symbol, start=DATA_START, end=DATA_END, progress=False, auto_adjust=True)
         if df is None or df.empty:
-            print(f"  [BRAK] {lbl} ({symbol})")
+            print(f"  brak danych dla {lbl} ({symbol})")
             return pd.Series(dtype=float)
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
         df = df.sort_index()
         df.to_csv(cache)
-        print(f"  [yf] {lbl} ({symbol}): {len(df)} dni, "
-              f"{df.index[0].date()} - {df.index[-1].date()}")
+        print(f"  pobrano {lbl} ({symbol}): {len(df)} dni, {df.index[0].date()} - {df.index[-1].date()}")
         return df["Close"].dropna()
     except Exception as e:
-        print(f"  [yf BLAD] {lbl} ({symbol}): {e}")
+        print(f"  blad pobierania {lbl} ({symbol}): {e}")
         return pd.Series(dtype=float)
 
 
 def build_benchmark():
     # r_WIG_PLN = r_EPOL_USD + r_USDPLN, bo stooq/^WIG niedostepne
-    print("\n[BENCHMARK] Buduje proxy WIG: EPOL (iShares MSCI Poland) + PLN=X")
+    print("\nbuduje proxy WIG z EPOL (iShares MSCI Poland) + PLN=X...")
     epol = get_yf("EPOL", "iShares MSCI Poland ETF")
     pln  = get_yf("PLN=X", "USDPLN (PLN=X)")
-
     if epol.empty or pln.empty:
-        print("[BLAD KRYTYCZNY] Brak danych EPOL lub PLN=X")
+        print("nie udalo sie pobrac EPOL albo PLN=X, nie mam jak zbudowac benchmarku")
         return pd.Series(dtype=float)
 
     common = epol.index.intersection(pln.index)
@@ -108,11 +99,9 @@ def build_benchmark():
     r_wig  = (r_epol + r_pln).dropna()
 
     px = (1 + r_wig).cumprod() * 100
-    print(f"  Benchmark: EPOL+PLN=X | {len(r_wig)} dni zwrotow | "
-          f"{r_wig.index[0].date()} - {r_wig.index[-1].date()}")
-    print(f"  [INFO] Benchmark = EPOL (iShares MSCI Poland ETF) przeliczony na PLN")
-    print(f"         Stooq.pl niedostepny (bot-challenge), Yahoo Finance nie ma ^WIG.")
-    print(f"         EPOL sledzi ~30 spolek MSCI Poland; kontaminacja < 5% na spolke.")
+    print(f"  benchmark gotowy: {len(r_wig)} dni zwrotow, {r_wig.index[0].date()} - {r_wig.index[-1].date()}")
+    print("  to jest EPOL przeliczony na PLN, bo stooq.pl blokuje pobieranie a Yahoo nie ma ^WIG")
+    print("  EPOL sledzi ok. 30 spolek MSCI Poland, kontaminacja na pojedynczej spolce ponizej 5%")
     return px
 
 
@@ -123,7 +112,7 @@ def gpw_session():
 _GPW_SESSION = None
 
 def fetch_gpw_day(date_str, session, instrument="CCC"):
-    # curl_cffi udaje Chrome120, zwykly requests dostaje connection reset po paru zapytaniach
+    # zwykly requests dostaje connection reset po paru zapytaniach pod rzad, curl_cffi (chrome120) dziala
     try:
         r = session.get(
             'https://www.gpw.pl/archiwum-notowan',
@@ -133,10 +122,7 @@ def fetch_gpw_day(date_str, session, instrument="CCC"):
         )
         if r.status_code != 200:
             return date_str, None
-        tables = re.findall(
-            r'<table[^>]*class=["\'][^"\']*footable[^"\']*["\'][^>]*>(.*?)</table>',
-            r.text, re.DOTALL
-        )
+        tables = re.findall(r'<table[^>]*class=["\'][^"\']*footable[^"\']*["\'][^>]*>(.*?)</table>', r.text, re.DOTALL)
         if not tables:
             return date_str, None
         rows = re.findall(r'<tr[^>]*>(.*?)</tr>', tables[0], re.DOTALL)
@@ -145,10 +131,7 @@ def fetch_gpw_day(date_str, session, instrument="CCC"):
             cells = [re.sub(r'<[^>]+>', '', c).strip() for c in cells]
             if len(cells) >= 7 and cells[0] == instrument:
                 close_str = cells[6].replace(',', '.').replace('\xa0', '')
-                try:
-                    return date_str, float(close_str)
-                except ValueError:
-                    return date_str, None
+                return date_str, float(close_str)
         return date_str, None
     except Exception:
         return date_str, None
@@ -161,7 +144,7 @@ def gpw_dates_needed(events):
         for col in ["data_ogloszenia", "data_wejscia"]:
             anchor = pd.Timestamp(row[col])
             d_start = anchor - pd.tseries.offsets.BDay(270)
-            d_end   = anchor + pd.tseries.offsets.BDay(130)
+            d_end = anchor + pd.tseries.offsets.BDay(130)
             bdays = pd.bdate_range(d_start, d_end)
             dates.update(bdays.strftime('%Y-%m-%d').tolist())
 
@@ -171,11 +154,6 @@ def gpw_dates_needed(events):
         if not alr.empty:
             gpw_days = set(alr.index.strftime('%Y-%m-%d').tolist())
             dates &= gpw_days
-            if len(dates) < 100:
-                dates = set(pd.bdate_range(
-                    min(dates, default='2021-01-01'),
-                    max(dates, default='2025-12-31')
-                ).strftime('%Y-%m-%d').tolist())
 
     return sorted(dates)
 
@@ -183,18 +161,15 @@ def gpw_dates_needed(events):
 def get_ccc(events):
     global _GPW_SESSION
     cache = CACHE_DIR / "CCC_GPW.csv"
-
     if cache.exists():
         df = pd.read_csv(cache, index_col=0, parse_dates=True)
         if not df.empty and "Close" in df.columns:
             existing = df["Close"].dropna()
-            print(f"  [cache] CCC SA (GPW): {len(existing)} sesji, "
-                  f"{existing.index[0].date()} - {existing.index[-1].date()}")
+            print(f"  CCC juz mam w cache: {len(existing)} sesji, {existing.index[0].date()} - {existing.index[-1].date()}")
             return existing
 
     dates = gpw_dates_needed(events)
-    print(f"  [GPW scraper] CCC SA: {len(dates)} sesji do pobrania "
-          f"(celowane okna zdarzen, curl_cffi Chrome120)")
+    print(f"  trzeba pobrac CCC z GPW: {len(dates)} sesji, celowane okna zdarzen (curl_cffi, chwile to zajmie)")
 
     if _GPW_SESSION is None:
         _GPW_SESSION = gpw_session()
@@ -213,20 +188,18 @@ def get_ccc(events):
             remaining = len(dates) - (i + 1)
             eta = (elapsed / (i + 1)) * remaining
             pct = 100 * (i + 1) / len(dates)
-            print(f"    [{i+1}/{len(dates)}] {pct:.0f}% "
-                  f"sesji={len(results)} elapsed={elapsed:.0f}s ETA={eta:.0f}s")
+            print(f"    {i+1}/{len(dates)} ({pct:.0f}%) - mam {len(results)} sesji, {elapsed:.0f}s minelo, ~{eta:.0f}s zostalo")
 
     elapsed = time.time() - t0
     if not results:
-        print("  [BRAK DANYCH] GPW scraper nie zwrocil danych dla CCC")
+        print("  GPW nic nie zwrocilo dla CCC")
         return pd.Series(dtype=float)
 
     s = pd.Series(results, name="Close")
     s.index = pd.to_datetime(s.index)
     s = s.sort_index()
     pd.DataFrame({"Close": s}).to_csv(cache)
-    print(f"  [GPW] CCC SA: {len(s)} sesji | "
-          f"{s.index[0].date()} - {s.index[-1].date()} | {elapsed:.0f}s")
+    print(f"  CCC pobrane: {len(s)} sesji ({s.index[0].date()} - {s.index[-1].date()}), {elapsed:.0f}s")
     return s
 
 
@@ -273,7 +246,9 @@ def event_window(ret, anchor, t0, t1):
     s = max(pos + t0, 0)
     e = min(pos + t1 + 1, len(idx))
     win = ret.iloc[s:e]
-    day_map = {(i - pos): idx[i] for i in range(s, e)}
+    day_map = {}
+    for i in range(s, e):
+        day_map[i - pos] = idx[i]
     return win, day_map
 
 
@@ -283,26 +258,24 @@ def check_jumps(ret, ticker, anchor):
         return
     big = win[win.abs() > CORP_ACTION_THRESH]
     for dt, val in big.items():
-        print(f"  [OSTRZEZENIE] {ticker}: stopa {val:.1%} w {dt.date()} "
-              f"(mozliwy split lub zdarzenie korporacyjne)")
+        print(f"  uwaga: {ticker} zrobil {val:.1%} w jeden dzien ({dt.date()}), moze split albo inne corporate action")
 
 
 def analyze(row, ret_stock, ret_market, anchor_col):
     ticker = row["ticker"]
     spolka = row["spolka"]
-    typ    = row["typ"]
-    rok    = row["rok"]
+    typ = row["typ"]
+    rok = row["rok"]
     anchor = pd.Timestamp(row[anchor_col])
 
     pre = ret_stock[ret_stock.index < anchor]
     if len(pre) < MIN_HISTORY_DAYS:
-        print(f"  [POMINETO] {spolka} ({ticker}): za mala historia "
-              f"{len(pre)} < {MIN_HISTORY_DAYS} dni")
+        print(f"  pomijam {spolka} ({ticker}) - tylko {len(pre)} dni historii, trzeba min {MIN_HISTORY_DAYS}")
         return None
 
     mdl = ols_fit(ret_stock, ret_market, anchor)
     if mdl is None:
-        print(f"  [POMINETO] {spolka} ({ticker}): za malo obs. w oknie estymacji")
+        print(f"  pomijam {spolka} ({ticker}) - za malo obserwacji w oknie estymacji")
         return None
     a, b, n = mdl
 
@@ -313,10 +286,9 @@ def analyze(row, ret_stock, ret_market, anchor_col):
     rm = ret_market.loc[common]
 
     ev_s, day_map = event_window(rs, anchor, EVENT_WINDOW[0], EVENT_WINDOW[1])
-    ev_m, _       = event_window(rm, anchor, EVENT_WINDOW[0], EVENT_WINDOW[1])
-
+    ev_m, _ = event_window(rm, anchor, EVENT_WINDOW[0], EVENT_WINDOW[1])
     if ev_s.empty or ev_m.empty:
-        print(f"  [POMINETO] {spolka} ({ticker}): brak danych w oknie zdarzenia")
+        print(f"  pomijam {spolka} ({ticker}) - brak danych w oknie zdarzenia")
         return None
 
     common_ev = ev_s.index.intersection(ev_m.index)
@@ -325,8 +297,12 @@ def analyze(row, ret_stock, ret_market, anchor_col):
 
     ar = ev_s - (a + b * ev_m)
     rev_map = {v: k for k, v in day_map.items()}
-    ar_by_day = pd.Series({rev_map[d]: ar.loc[d]
-                           for d in ar.index if d in rev_map}).sort_index()
+
+    ar_by_day_dict = {}
+    for d in ar.index:
+        if d in rev_map:
+            ar_by_day_dict[rev_map[d]] = ar.loc[d]
+    ar_by_day = pd.Series(ar_by_day_dict).sort_index()
 
     result = {
         "ticker": ticker, "spolka": spolka, "typ": typ, "rok": rok,
@@ -335,20 +311,24 @@ def analyze(row, ret_stock, ret_market, anchor_col):
         "ar_series": ar_by_day,
     }
     for win_name, (w0, w1) in CAR_WINDOWS.items():
-        days = [d for d in ar_by_day.index if w0 <= d <= w1]
+        days = []
+        for d in ar_by_day.index:
+            if w0 <= d <= w1:
+                days.append(d)
         result[f"CAR_{win_name}"] = ar_by_day.loc[days].sum() if days else np.nan
 
     car01 = result.get("CAR_[-1,+1]", np.nan)
     car01_s = f"{car01*100:+.2f}%" if not np.isnan(car01) else "n/a"
-    print(f"  [OK] {spolka} ({ticker}) {typ} {rok} | "
-          f"a={a:.4f} b={b:.3f} n={n} | CAR[-1,+1]={car01_s}")
+    print(f"  {spolka} ({ticker}) {typ} {rok} -> a={a:.4f} b={b:.3f} n={n}, CAR[-1,+1]={car01_s}")
     return result
 
 
 def caar_stats(results, typ, window):
     key = f"CAR_{window}"
-    cars = [r[key] for r in results
-            if r["typ"] == typ and not np.isnan(r.get(key, np.nan))]
+    cars = []
+    for r in results:
+        if r["typ"] == typ and not np.isnan(r.get(key, np.nan)):
+            cars.append(r[key])
     n = len(cars)
     if n == 0:
         return {"caar": np.nan, "t": np.nan, "p": np.nan, "n": 0}
@@ -360,12 +340,18 @@ def caar_stats(results, typ, window):
 
 
 def caar_series(results, typ):
-    ar_list = [r["ar_series"] for r in results if r["typ"] == typ]
+    ar_list = []
+    for r in results:
+        if r["typ"] == typ:
+            ar_list.append(r["ar_series"])
     if not ar_list:
         return pd.Series(dtype=float)
+
     all_days = sorted(set().union(*[s.index for s in ar_list]))
-    mat = pd.DataFrame({i: ar_list[i].reindex(all_days)
-                        for i in range(len(ar_list))})
+    mat_dict = {}
+    for i in range(len(ar_list)):
+        mat_dict[i] = ar_list[i].reindex(all_days)
+    mat = pd.DataFrame(mat_dict)
     return mat.mean(axis=1).cumsum()
 
 
@@ -383,15 +369,13 @@ def plot_caar(caar, typ, filepath, color):
     plt.tight_layout()
     plt.savefig(filepath, dpi=150)
     plt.close()
-    print(f"  [WYKRES] {filepath.name}")
+    print(f"  zapisalem wykres {filepath.name}")
 
 
 def plot_cmp(caar_in, caar_out, filepath):
     fig, ax = plt.subplots(figsize=(11, 5))
-    ax.plot(caar_in.index,  caar_in.values  * 100, color="steelblue",
-            linewidth=2, label="IN (wlaczenia)")
-    ax.plot(caar_out.index, caar_out.values * 100, color="tomato",
-            linewidth=2, label="OUT (wykluczenia)")
+    ax.plot(caar_in.index, caar_in.values * 100, color="steelblue", linewidth=2, label="IN (wlaczenia)")
+    ax.plot(caar_out.index, caar_out.values * 100, color="tomato", linewidth=2, label="OUT (wykluczenia)")
     ax.axvline(0, color="black", linestyle="--", linewidth=1.5, label="t=0 (ogloszenie)")
     ax.axhline(0, color="gray", linewidth=0.8, alpha=0.6)
     ax.set_xlabel("Dzien sesyjny wzgledem ogloszenia")
@@ -402,7 +386,7 @@ def plot_cmp(caar_in, caar_out, filepath):
     plt.tight_layout()
     plt.savefig(filepath, dpi=150)
     plt.close()
-    print(f"  [WYKRES] {filepath.name}")
+    print(f"  zapisalem wykres {filepath.name}")
 
 
 def print_table(results, anchor_label):
@@ -440,7 +424,7 @@ def save_results(results_ann, results_eff):
             row[c] = round(val * 100, 4) if not np.isnan(val) else np.nan
         rows.append(row)
     pd.DataFrame(rows).to_csv(RESULTS_FILE, index=False)
-    print(f"\n[ZAPISANO] {RESULTS_FILE.name} ({len(rows)} wierszy)")
+    print(f"\nzapisalem {RESULTS_FILE.name}, {len(rows)} wierszy")
 
 
 def main():
@@ -449,34 +433,32 @@ def main():
     print(f"Uruchomiono: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
     print("=" * 68)
 
-    events = pd.read_csv(EVENTS_FILE,
-                         parse_dates=["data_ogloszenia", "data_wejscia"])
-    print(f"\nZdarzenia: {len(events)} (z events.csv)")
+    events = pd.read_csv(EVENTS_FILE, parse_dates=["data_ogloszenia", "data_wejscia"])
+    print(f"\nzdarzenia wczytane z events.csv: {len(events)}")
 
     wig_px = build_benchmark()
     if wig_px.empty:
         sys.exit(1)
     ret_wig = rets(wig_px)
-    print(f"  Proxy WIG: {len(ret_wig)} dni zwrotow")
+    print(f"  proxy WIG: {len(ret_wig)} dni zwrotow")
 
-    print("\n[DANE] Pobieranie cen spolek zdarzen...")
+    print("\npobieram ceny spolek...")
     stock_data = {}
-
     for _, row in events.iterrows():
         tk = row["ticker"]
         if tk in stock_data:
             continue
 
         if tk == "CCC":
-            print(f"  -> {row['spolka']} ({tk}) [GPW scraper curl_cffi]")
+            print(f"  {row['spolka']} ({tk}) - to idzie przez GPW scraper")
             px = get_ccc(events)
         else:
             ya_sym = TICKER_MAP.get(tk)
             if ya_sym is None:
-                print(f"  [POMINETO] {row['spolka']} ({tk}): brak symbolu")
+                print(f"  {row['spolka']} ({tk}) - nie mam symbolu, pomijam")
                 stock_data[tk] = pd.Series(dtype=float)
                 continue
-            print(f"  -> {row['spolka']} ({tk})")
+            print(f"  {row['spolka']} ({tk})")
             px = get_yf(ya_sym, row["spolka"])
             time.sleep(0.3)
 
@@ -490,14 +472,14 @@ def main():
         ("data_wejscia",    results_eff),
     ]:
         label = "OGLOSZENIA" if anchor_col == "data_ogloszenia" else "WEJSCIA W ZYCIE"
-        print(f"\n{'─'*58}")
-        print(f"[ANALIZA] Kotwica: {label}")
-        print(f"{'─'*58}")
+        print(f"\n{'-'*58}")
+        print(f"analiza, kotwica: {label}")
+        print(f"{'-'*58}")
         for _, row in events.iterrows():
             tk = row["ticker"]
             px = stock_data.get(tk, pd.Series(dtype=float))
             if px.empty:
-                print(f"  [POMINETO] {row['spolka']} ({tk}): brak danych")
+                print(f"  {row['spolka']} ({tk}) - brak danych, pomijam")
                 continue
             ret_s = rets(px)
             res = analyze(row, ret_s, ret_wig, anchor_col)
@@ -507,11 +489,11 @@ def main():
     print_table(results_ann, "DATA OGLOSZENIA")
     print_table(results_eff, "DATA WEJSCIA W ZYCIE")
 
-    print("\n[WYKRESY]")
+    print("\nrobie wykresy...")
     caar_in  = caar_series(results_ann, "IN")
     caar_out = caar_series(results_ann, "OUT")
     if not caar_in.empty:
-        plot_caar(caar_in,  "IN",  PLOT_IN,  "steelblue")
+        plot_caar(caar_in, "IN", PLOT_IN, "steelblue")
     if not caar_out.empty:
         plot_caar(caar_out, "OUT", PLOT_OUT, "tomato")
     if not caar_in.empty and not caar_out.empty:
@@ -519,7 +501,7 @@ def main():
 
     save_results(results_ann, results_eff)
 
-    n_in  = sum(1 for r in results_ann if r["typ"] == "IN")
+    n_in = sum(1 for r in results_ann if r["typ"] == "IN")
     n_out = sum(1 for r in results_ann if r["typ"] == "OUT")
     print(f"\n{'='*68}")
     print("PODSUMOWANIE KLUCZOWYCH WYNIKOW")
@@ -550,10 +532,10 @@ UWAGA METODOLOGICZNA:
   Pominieto: Pepco (PCO) - za krotka historia (<230 dni) -- uzasadnione.
              Zabka (ZAB) - IPO X.2024, za mala historia -- uzasadnione.
 """)
-    print("Pliki wyjsciowe:")
+    print("pliki wyjsciowe:")
     for f in [RESULTS_FILE, PLOT_IN, PLOT_OUT, PLOT_COMPARE]:
-        status = "OK" if f.exists() else "BRAK"
-        print(f"  [{status}] {f.name}")
+        status = "jest" if f.exists() else "BRAK"
+        print(f"  {f.name}: {status}")
 
 
 if __name__ == "__main__":
